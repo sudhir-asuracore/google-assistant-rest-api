@@ -6,6 +6,7 @@ A lightweight, zero-extra-dependency Dockerized REST API wrapper around the Goog
 
 - **Working Python 3.10+ Docker image** — pins compatible versions of `google-assistant-sdk==0.6.0`, `google-assistant-grpc==0.2.1`, `urllib3<2`, and `protobuf<4` (works around upstream `futures` backtracking and Python 3.10 `collections.Mapping` issues).
 - **Simple HTTP REST API** — built with Python stdlib `ThreadingHTTPServer` (no Flask/click dependency conflicts).
+- **Async delay timer / job queue** — pass `delay=1m10s` (supports `s`, `m`, `h`, `d`) on `POST /ask` to schedule commands asynchronously, inspect via `GET /jobs`, and cancel via `DELETE /jobs/<job_id>`.
 - **Single CLI helper script** — [`assistant.sh`](assistant.sh) handles building, OAuth authentication, device registration, CLI queries, and container lifecycle.
 - **Portable `.env` configuration** — supports relative paths (`./creds`) and `~/` expansion for easy deployment to another machine on your LAN.
 - **Optional API key auth** — protect `POST /ask` with an `X-API-Key` header if desired.
@@ -69,7 +70,8 @@ Response (`200 OK`):
 ```json
 {
   "status": "ok",
-  "credentials_path": "/root/.config/google-oauthlib-tool/credentials.json"
+  "credentials_path": "/root/.config/google-oauthlib-tool/credentials.json",
+  "scheduled_jobs": 0
 }
 ```
 
@@ -77,10 +79,11 @@ If `credentials.json` is missing, `status` is `"missing_credentials"`.
 
 ### `POST /ask`
 
-Sends a text command to Google Assistant.
+Sends a text command to Google Assistant (synchronously, or asynchronously with `delay`).
 
 - **Query parameters**
   - `device_id` *(required, or pass in JSON body)*: Registered device ID.
+  - `delay` *(optional)*: Delay duration before executing (e.g. `10s`, `1m`, `1h`, `1d`, `1m10s`, `2h30m`). When set, the call becomes async and returns `202 Accepted` with a `job_id`.
   - `model_id` *(optional)*: Overrides `MODEL_ID` from `.env`.
   - `lang` *(optional)*: Overrides `ASSISTANT_LANG` from `.env` (default `en-US`).
 - **Headers**
@@ -89,6 +92,7 @@ Sends a text command to Google Assistant.
 - **JSON body**
   - `text` *(required)*: Text command to send to Assistant.
   - `device_id` *(optional if passed as query param)*
+  - `delay` *(optional if passed as query param)*
   - `model_id` *(optional)*
   - `lang` *(optional)*
 
@@ -99,6 +103,11 @@ Sends a text command to Google Assistant.
 curl -s -X POST "http://localhost:8080/ask?device_id=linux-cli-assistant-v1" \
   -H "Content-Type: application/json" \
   -d '{"text": "turn off all lights"}'
+
+# Delayed (async) execution
+curl -s -X POST "http://localhost:8080/ask?device_id=linux-cli-assistant-v1&delay=1m10s" \
+  -H "Content-Type: application/json" \
+  -d '{"text": "turn off 3d printer"}'
 
 # With optional X-API-Key header
 curl -s -X POST "http://localhost:8080/ask?device_id=linux-cli-assistant-v1" \
@@ -114,7 +123,7 @@ curl -s -X POST "http://localhost:8080/ask" \
 
 #### Responses
 
-Success (`200 OK`):
+Success — immediate (`200 OK`):
 ```json
 {
   "device_id": "linux-cli-assistant-v1",
@@ -122,6 +131,54 @@ Success (`200 OK`):
   "query": "what time is it",
   "response_text": "It's 10:45 PM."
 }
+```
+
+Success — delayed/async (`202 Accepted`):
+```json
+{
+  "message": "Command scheduled to run in 1m10s",
+  "job_id": "a1b2c3d4e5f6",
+  "status": "scheduled",
+  "device_id": "linux-cli-assistant-v1",
+  "model_id": "linux-cli-assistant-v1",
+  "lang": "en-US",
+  "query": "turn off 3d printer",
+  "delay": "1m10s",
+  "delay_seconds": 70.0,
+  "created_at": "2026-12-22T17:45:00Z",
+  "scheduled_for": "2026-12-22T17:46:10Z",
+  "started_at": null,
+  "completed_at": null,
+  "response_text": null,
+  "error": null,
+  "status_url": "/jobs/a1b2c3d4e5f6",
+  "remaining_seconds": 70.0
+}
+```
+
+### `GET /jobs`
+
+Lists scheduled and recent jobs (supports optional `?status=scheduled|running|completed|failed|cancelled`).
+
+```bash
+curl -s http://localhost:8080/jobs
+curl -s "http://localhost:8080/jobs?status=scheduled"
+```
+
+### `GET /jobs/<job_id>`
+
+Returns details and live `remaining_seconds` for a single job.
+
+```bash
+curl -s http://localhost:8080/jobs/a1b2c3d4e5f6
+```
+
+### `DELETE /jobs/<job_id>`
+
+Cancels a job that is still in `"scheduled"` status.
+
+```bash
+curl -s -X DELETE http://localhost:8080/jobs/a1b2c3d4e5f6
 ```
 
 > Note: Some Assistant actions execute without returning display text, in which case `response_text` is `""`.
