@@ -1,0 +1,10 @@
+.env
+.env.*
+*.sh
+.git
+.agyprofile
+__pycache__/
+*.pyc
+creds/
+*credentials*.json
+*client_secret*.json
